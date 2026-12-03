@@ -201,9 +201,10 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         if (handler != null) {
             Intent act = new Intent();
             act.setAction(ACTION_PING);
+            act.setPackage(getPackageName()); // to this app only
             act.putExtra("ID", handler.id);
             PendingIntent intent = PendingIntent.getBroadcast(this, REQUEST_CODE_PING, act, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            alarmManager.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + interval, intent);
+            AndroidCompat.setWakeupAlarm(alarmManager, System.currentTimeMillis() + interval, intent);
             this.pendingIntentHandlers.add(handler);
             Log.e("TimedTask", "Added: " + handler.id + "     interval: " + interval);
         }
@@ -335,7 +336,14 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
             createMessageNotificationChannels();
         }
         currentTrayIcon = R.drawable.not_connected;
-        AndroidCompat.startForeground(this, 65331, getNotification(currentTrayIcon));
+        try {
+            AndroidCompat.startForeground(this, 65331, getNotification(currentTrayIcon));
+        } catch (RuntimeException e) {
+            // Android 12+: the system restarting the sticky service while the app is in the background
+            // may not go foreground (ForegroundServiceStartNotAllowedException); it runs on as a plain
+            // service until the app is opened again
+            Log.w("jasminSvc", "startForeground refused", e);
+        }
     }
 
     @SuppressLint("UseRequiresApi")
@@ -461,7 +469,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         INTENT_FILTER.addAction("ru.ivansuper.jasmin.REQUEST_STATE");
         initPluginsKernel();
         this.receiver = new BReceiver(this);
-        registerReceiver(this.receiver, INTENT_FILTER);
+        AndroidCompat.registerReceiver(this, this.receiver, INTENT_FILTER);
         if (this.sharedPreferences.getBoolean("ms_wake_lock", false)) {
             PowerManager pMan = (PowerManager) getSystemService(Context.POWER_SERVICE);
             this.wakeLock = pMan.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ru.ivansuper.jasmin_wake");
@@ -479,9 +487,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
 
     @Override
     public void onDestroy() {
-        if (receiver != null) {
-            unregisterReceiver(receiver);
-        }
+        releaseReceiver();
         stopForegroundCompat(65331);
         super.onDestroy();
     }
@@ -492,7 +498,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         for (int i = 0; i < p.size(); i++) {
             p.get(i).disconnect();
         }
-        unregisterReceiver(this.receiver);
+        releaseReceiver();
         if (this.wifiLock != null && this.wifiLock.isHeld()) {
             this.wifiLock.release();
         }
@@ -504,6 +510,23 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         }
         this.notificationManager.cancelAll();
         EventTranslator.sendAppState(false);
+    }
+
+    /**
+     * Unregisters the broadcast receiver once. Exit calls performDestroying() and then stops the
+     * service, so onDestroy() came second and unregistered it again; Android threw "Receiver not
+     * registered", the crash handler left ForceClosed.marker, and the next start showed the
+     * crash message.
+     */
+    private synchronized void releaseReceiver() {
+        if (this.receiver != null) {
+            try {
+                unregisterReceiver(this.receiver);
+            } catch (IllegalArgumentException ignored) {
+                // not registered
+            }
+            this.receiver = null;
+        }
     }
 
     /** @noinspection unused*/
@@ -1525,7 +1548,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         PreferenceTable.preloadHistory = this.sharedPreferences.getBoolean("ms_preload_history", true);
         PreferenceTable.writeHistory = this.sharedPreferences.getBoolean("ms_use_history", true);
         PreferenceTable.realtimeHistoryExport = this.sharedPreferences.getBoolean("ms_realtime_history_record", false);
-        PreferenceTable.nickInChat = this.sharedPreferences.getBoolean("ms_nick_in_chat", false);
+        PreferenceTable.nickInChat = this.sharedPreferences.getBoolean("ms_nick_in_chat", true);
         try {
             PreferenceTable.smileysSelectorColumns = Integer.parseInt(this.sharedPreferences.getString("ms_columns", "5"));
         } catch (Exception e6) {

@@ -594,7 +594,8 @@ public class RosterItemView extends View {
 
     public final void update(ContactlistItem item) {
         reset();
-        this.name = item.name;
+        this.name = item instanceof ru.ivansuper.jasmin.icq.ICQContact
+                ? ((ru.ivansuper.jasmin.icq.ICQContact) item).getDisplayName() : item.name;
         this.name_.setColor(-1);
         this.name_.setTextSize(PreferenceTable.clTextSize * resources.dm.density);
         this.status_text_.setTextSize((this.name_.getTextSize() * 0.7f) / resources.dm.density);

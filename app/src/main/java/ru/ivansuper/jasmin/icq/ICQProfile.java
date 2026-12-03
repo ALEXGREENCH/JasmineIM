@@ -84,6 +84,8 @@ public class ICQProfile extends IMProfile {
     private final ICQContact temp_info_container = new ICQContact();
     public byte[] buddy_hash;
     public String password;
+    /** Server, port, authentication method and file transfer proxy of this profile. */
+    public OscarNetwork network = new OscarNetwork();
     public SharedPreferences sp;
     public String xdesc;
     public int xsts;
@@ -109,6 +111,31 @@ public class ICQProfile extends IMProfile {
     private byte[] cookies;
     private boolean http_auth_used;
     private AvatarProtocol icon_proto;
+    /** 01/17 went out on this BOS connection; nina.chat drops a client that sends it twice. */
+    private boolean familiesSent;
+    /** The BOS server listed family 0x10 (SSBI, avatars) in 01/03. */
+    private boolean ssbiSupported;
+    /** 01/04 for family 0x10 is out and no 01/05 has come yet. */
+    private boolean ssbiRequested;
+    /** Avatars to fetch over SSBI, by UIN, in order. */
+    private final java.util.LinkedHashMap<String, AvatarRequest> avatarQueue = new java.util.LinkedHashMap<>();
+    /** UINs whose avatar request is out, so the queue does not get them twice. */
+    private final java.util.HashSet<String> avatarInFlight = new java.util.HashSet<>();
+
+    /** One avatar to fetch: the contact and its BART id. */
+    public static final class AvatarRequest {
+        public final String uin;
+        public final int type;
+        public final int flags;
+        public final byte[] hash;
+
+        AvatarRequest(String uin, int type, int flags, byte[] hash) {
+            this.uin = uin;
+            this.type = type;
+            this.flags = flags;
+            this.hash = hash;
+        }
+    }
     private SSIOperation lastAdd;
     private SSIOperation lastDelete;
     private SSIOperation lastRename;
@@ -205,7 +232,20 @@ public class ICQProfile extends IMProfile {
     }
 
     private void putInfoOperation(String uin, int type, int id) {
-        this.info_requests.add(new InfoOperation(uin, type, id));
+        InfoOperation op = new InfoOperation(uin, type, id);
+        // createContactInfoRequest put this.sequence into the meta request just before this call
+        op.metaSeq = this.sequence & 0xFFFF;
+        this.info_requests.add(op);
+    }
+
+    private InfoOperation getInfoOperationBySeq(int metaSeq) {
+        for (int i = this.info_requests.size() - 1; i >= 0; i--) {
+            InfoOperation operation = this.info_requests.get(i);
+            if (operation.metaSeq == metaSeq) {
+                return operation;
+            }
+        }
+        return null;
     }
 
     private void initSocket() {
@@ -443,7 +483,18 @@ public class ICQProfile extends IMProfile {
         this.svc.put_log(this.nickname + ": " + resources.getString("s_icq_sending_cookies"));
         Log.v("ICQProfile", "handleBOSServerHello: sending cookies length=" + this.cookies.length);
         ByteBuffer buffer = ICQProtocol.createSendCookies(this.cookies, this.ID, this.sequence);
+        this.familiesSent = false;
         send(buffer);
+    }
+
+    /** SNAC 01/17 once per connection: answers both 01/03 and 01/15, whichever comes first. */
+    private void sendClientFamiliesOnce() {
+        if (this.familiesSent) {
+            return;
+        }
+        this.familiesSent = true;
+        this.BUFFER = ICQProtocol.createClientFamilies(this.sequence);
+        send();
     }
 
     private void handleDisconnectFlapData(ByteBuffer data) {
@@ -483,8 +534,12 @@ public class ICQProfile extends IMProfile {
 
         TLV tlv9 = list.getTLV(9);
         if (tlv9 != null) {
+            // a word (1 = signed on from another place); some servers send it as one byte, which
+            // made readWord throw, so the "goodbye" was skipped and the socket error reconnected
             ByteBuffer buf = tlv9.getData();
-            if (buf.readWord() == 1) {
+            int reason = tlv9.length >= 2 ? buf.readWord() : (tlv9.length == 1 ? buf.readByte() & 0xFF : 0);
+            Log.i("ICQProfile", this.ID + " disconnected by the server, reason " + reason);
+            if (reason == 1) {
                 this.svc.showMessageInContactList(
                         this.ID,
                         resources.getString("s_icq_used_on_another_device")
@@ -677,8 +732,8 @@ public class ICQProfile extends IMProfile {
     }
 
     private void handleServerLinks() {
-        this.BUFFER = ICQProtocol.createClientFamilies(this.sequence);
-        send();
+        // nina.chat sends 01/15 (its support links) right after 01/03 and drops a second 01/17
+        sendClientFamiliesOnce();
         setConnectionStatus(60);
     }
 
@@ -686,10 +741,16 @@ public class ICQProfile extends IMProfile {
     private void handleServerFamiliesList(ByteBuffer data) {
         // Server has sent the list of supported service families. According to
         // the OSCAR specification we must respond with SNAC(01,17) containing
-        // the versions we support. Just send the request without parsing
-        // the family list, as older code never handled this packet at all.
-        this.BUFFER = ICQProtocol.createClientFamilies(this.sequence);
-        send();
+        // the versions we support. The list only tells us whether avatars (0x10) can be fetched.
+        boolean ssbi = false;
+        while (data.getBytesCountAvailableToRead() >= 2) {
+            if (data.readWord() == 0x10) {
+                ssbi = true;
+            }
+        }
+        this.ssbiSupported = ssbi;
+        Log.i("SSBI", this.ID + " server " + (ssbi ? "has" : "has no") + " avatar service");
+        sendClientFamiliesOnce();
     }
 
     private void handleServerMOTD() {
@@ -717,8 +778,6 @@ public class ICQProfile extends IMProfile {
             send();
             this.BUFFER = ICQProtocol.createSetICBM(this.sequence);
             send();
-            this.BUFFER = ICQProtocol.createClientReady(this.sequence);
-            send();
             if (this.qip_status != null) {
                 this.status = 0;
             }
@@ -733,6 +792,10 @@ public class ICQProfile extends IMProfile {
             jasminSvc.pla.put(this.nickname, resources.getString("s_icq_starting_session"), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
             this.svc.put_log(this.nickname + ": " + resources.getString("s_icq_starting_session"));
             this.BUFFER = ICQProtocol.createRosterAck(this.sequence);
+            send();
+            // 01/02 last, after our status (01/1E) and the roster activation (13/07): Jimm.Online sends
+            // the contacts' presence only at client ready, so before them nobody would show online
+            this.BUFFER = ICQProtocol.createClientReady(this.sequence);
             send();
             jasminSvc.pla.put(this.nickname, resources.getString("s_icq_offline_msgs_req"), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
             this.svc.put_log(this.nickname + ": " + resources.getString("s_icq_offline_msgs_req"));
@@ -862,10 +925,11 @@ public class ICQProfile extends IMProfile {
     private void handleAuthorizationRequest(ByteBuffer data, int flags) {
         String reason;
         this.svc.playEvent(3);
-        if (flags == 32768) {
+        if ((flags & 0x8000) != 0) {
             data.skip(data.readWord());
         }
-        String sUIN = data.readStringAscii(data.readByte());
+        String sUIN = data.readStringAscii(data.readByte() & 0xFF);
+        Log.i("ICQProfile", this.ID + " authorization request from " + sUIN);
         int len = data.readWord();
         int backup = data.readPos;
         try {
@@ -877,6 +941,26 @@ public class ICQProfile extends IMProfile {
             e.printStackTrace();
         }
         ICQContact contact = this.contactlist.getContactByUIN(sUIN);
+        if (contact == null) {
+            // someone not in the list: a temporary contact, like the sender of a message, so the
+            // request opens as a chat with Authorize / Deny instead of a line in the log
+            contact = new ICQContact();
+            contact.ID = sUIN;
+            contact.name = sUIN;
+            contact.profile = this;
+            contact.group = -1;
+            contact.id = 0;
+            contact.status = 0;
+            contact.init();
+            contact.added = false;
+            this.contactlist.put(contact);
+            this.contactlist.sort();
+            //noinspection ShiftOutOfRange
+            int id = (((int) System.currentTimeMillis()) << 32) & 16777215;
+            this.BUFFER = ICQProtocol.createContactInfoRequest(this.sequence, this.ID, sUIN, id);
+            putInfoOperation(sUIN, 1, id);
+            userSend();
+        }
         if (contact != null) {
             if (!ICQChatActivity.VISIBLE || ICQChatActivity.contact != contact) {
                 contact.setHasUnreadMessages();
@@ -1004,21 +1088,32 @@ public class ICQProfile extends IMProfile {
             data.skip(len);
         }
         TLVList list = new TLVList(data, data.getBytesCountAvailableToRead(), true);
+        TLV family = list.getTLV(13);
         TLV server = list.getTLV(5);
         TLV cookie = list.getTLV(6);
         Log.v("ICQProfile", "handleServerServiceRedirect: serverTLV=" + (server != null) + ", cookieTLV=" + (cookie != null));
+        if (family != null && family.length >= 2 && family.getData().readWord() != 0x10) {
+            list.recycle();
+            return; // only the avatar service is ever asked for
+        }
+        this.ssbiRequested = false;
         if (server == null || cookie == null) {
+            // the server will not give the avatar service now; that must not end the session
             TLV error = list.getTLV(8);
             int code = error == null ? -1 : error.getData().readWord();
-            Log.e("ICQProfile", "Service redirect error code=" + code);
-            proceedLoginError(code);
+            Log.w("SSBI", this.ID + " no avatar service, code " + code);
+            list.recycle();
+            return;
         }
+        String address = server.getData().readStringAscii(server.length);
+        if (address.indexOf(':') < 0) {
+            address += ":5190"; // a host alone means the BOS port; Mandarin sends host:port
+        }
+        byte[] key = cookie.getData().readBytes(cookie.length);
         if (this.icon_proto == null) {
-            //noinspection DataFlowIssue
-            this.icon_proto = new AvatarProtocol(this, server.getData().readStringAscii(server.length) + ":5190", cookie.getData().readBytes(cookie.length));
+            this.icon_proto = new AvatarProtocol(this, address, key);
         } else {
-            //noinspection DataFlowIssue
-            this.icon_proto.restart(this, server.getData().readStringAscii(server.length) + ":5190", cookie.getData().readBytes(cookie.length));
+            this.icon_proto.restart(this, address, key);
         }
         list.recycle();
     }
@@ -1135,6 +1230,9 @@ public class ICQProfile extends IMProfile {
                     }
                 } catch (Exception ignored) {
                 }
+            }
+            if (tlv6 != null) {
+                checkContactAvatar(contact, tlv6);
             }
             if (contact.presence_initialized && PreferenceTable.log_online && become_online) {
                 jasminSvc.pla.put(utilities.match(resources.getString("s_icq_contact_online"), new String[]{contact.name}), "", resources.getICQStatusIconFull(contact), null, popup_log_adapter.PRESENSE_DISPLAY_TIME, null);
@@ -1443,12 +1541,53 @@ public class ICQProfile extends IMProfile {
         this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_you_were_added"), new String[]{sUIN}));
     }
 
+    /**
+     * One string of an ICQ meta reply: a little-endian length, then the text with a closing zero byte.
+     * The old servers write an empty string as length 1 + the zero; Jimm.Online writes length 0 and
+     * nothing else, which used to put every field after it out of step. Mandarin and Jimm send UTF-8,
+     * the old servers Windows-1251. Null for an empty string.
+     */
+    private static String readMetaString(ByteBuffer data) {
+        int len = data.readWordLE();
+        if (len <= 0 || len > data.getBytesCountAvailableToRead()) {
+            return null;
+        }
+        byte[] raw = data.readBytes(len);
+        int end = len;
+        while (end > 0 && raw[end - 1] == 0) {
+            end--;
+        }
+        if (end == 0) {
+            return null;
+        }
+        try {
+            return java.nio.charset.Charset.forName("UTF-8").newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(raw, 0, end)).toString();
+        } catch (Exception e) {
+            try {
+                return new String(raw, 0, end, "windows-1251");
+            } catch (Exception e2) {
+                return new String(raw, 0, end);
+            }
+        }
+    }
+
     private void handleServerContactInfo(ByteBuffer data, int flags, int id) {
-        if (flags == 32768) {
+        // bit 15 = extra data first; a multi-part reply also has bit 0 ("more follow") set, so not ==
+        if ((flags & 0x8000) != 0) {
             int extraLen = data.readWord();
             data.skip(extraLen);
         }
         InfoOperation operation = getInfoOperation(id);
+        if (operation == null && data.getBytesCountAvailableToRead() >= 14) {
+            // Jimm.Online does not echo the SNAC request id; the meta sequence (TLV 1: length, uin,
+            // type 0x07DA, sequence) comes back on every server
+            int p = data.readPos + 12;
+            int metaSeq = (data.bytes[p] & 0xFF) | ((data.bytes[p + 1] & 0xFF) << 8);
+            operation = getInfoOperationBySeq(metaSeq);
+        }
         if (operation != null) {
             ICQContact contact = this.contactlist.getContactByUIN(operation.uin);
             if (contact == null) {
@@ -1465,27 +1604,14 @@ public class ICQProfile extends IMProfile {
                     String surname = null;
                     String email = null;
                     String city = null;
-                    String nick = data.readString1251(data.readWordLE() - 1);
-                    data.skip(1);
-                    int length = data.readWordLE();
-                    if (length > 1) {
-                        name = data.readString1251(length - 1);
+                    String nick = readMetaString(data);
+                    if (nick == null) {
+                        nick = "";
                     }
-                    data.skip(1);
-                    int length2 = data.readWordLE();
-                    if (length2 > 1) {
-                        surname = data.readString1251(length2 - 1);
-                    }
-                    data.skip(1);
-                    int length3 = data.readWordLE();
-                    if (length3 > 1) {
-                        email = data.readString1251(length3 - 1);
-                    }
-                    data.skip(1);
-                    int length4 = data.readWordLE();
-                    if (length4 > 1) {
-                        city = data.readString1251(length4 - 1);
-                    }
+                    name = readMetaString(data);
+                    surname = readMetaString(data);
+                    email = readMetaString(data);
+                    city = readMetaString(data);
                     //noinspection ConstantValue
                     if (nick != null) {
                         contact.inf.nickname = nick;
@@ -1498,6 +1624,12 @@ public class ICQProfile extends IMProfile {
                         }
                         if (operation.type == 1) {
                             contact.name = nick;
+                        }
+                        if (operation.type == 5 || operation.type == 1) {
+                            // shown as "Nickname UIN" (ICQContact.getDisplayName)
+                            Log.i("ICQProfile", this.ID + " nickname of " + contact.ID + ": " + nick);
+                            remakeContactList();
+                            this.svc.handleChatNeedRefreshContact();
                         }
                         if (operation.type == 2) {
                             //noinspection ConstantValue
@@ -1556,12 +1688,7 @@ public class ICQProfile extends IMProfile {
                 if (res2 == 10) {
                     int age = data.readWordLE();
                     int sex = data.readByte();
-                    String homepage = null;
-                    int length5 = data.readWordLE();
-                    if (length5 > 1) {
-                        homepage = data.readString1251(length5 - 1);
-                    }
-                    data.skip(1);
+                    String homepage = readMetaString(data);
                     int birthyear = data.readWordLE();
                     int birthmonth = data.readByte();
                     int birthday = data.readByte();
@@ -1596,10 +1723,9 @@ public class ICQProfile extends IMProfile {
             } else if (type == 230) {
                 int res3 = data.readByte();
                 if (res3 == 10) {
-                    int len = data.readWordLE();
-                    String about = null;
-                    if (len > 1) {
-                        about = data.readString1251(len).trim();
+                    String about = readMetaString(data);
+                    if (about != null) {
+                        about = about.trim();
                     }
                     if (about != null) {
                         contact.inf.about = about;
@@ -1897,6 +2023,11 @@ public class ICQProfile extends IMProfile {
 
     /** @noinspection unused*/
     private void handleServerMessageReceived(ByteBuffer buffer, int flags, int id) {
+        if ((flags & 0x8000) != 0) {
+            // an optional block of extra data precedes the message when bit 15 of the flags is set
+            int len = buffer.readWord();
+            buffer.skip(len);
+        }
         ICQMessage msg = new ICQMessage(buffer);
         if (msg.is_file) {
             handleIncomingFile(msg);
@@ -2115,11 +2246,19 @@ public class ICQProfile extends IMProfile {
                 return;
             case 131080:
                 if (result == 0 && this.lastAdd != null) {
-                    proceedLocalAddContact((ICQContact) this.lastAdd.object);
-                    if (((ICQContact) this.lastAdd.object).authorized) {
+                    ICQContact added = (ICQContact) this.lastAdd.object;
+                    proceedLocalAddContact(added);
+                    if (added.authorized) {
                         makeToast(resources.getString("s_icq_contact_added"));
                     } else {
                         makeToast(resources.getString("s_icq_auth_contact_added"));
+                    }
+                    // ask the contact for authorization right away (it was only in the chat menu): a
+                    // server that needs it shows nothing until it is granted, and the other side
+                    // sees who added them and can add back
+                    sendAuthorizationRequest(added.ID);
+                    if (added.needsNickname()) {
+                        doRequestNickname(added.ID);
                     }
                 } else {
                     if (result == 14) {
@@ -2193,6 +2332,149 @@ public class ICQProfile extends IMProfile {
     public final void doRequestAvatarService() {
         this.BUFFER = ICQProtocol.createAvatarServiceRequest(this.sequence);
         send();
+    }
+
+    /** A BART id as the avatars/<uin>.bart file and ICQContact.bart keep it. */
+    public static byte[] bartId(int type, int flags, byte[] hash) {
+        byte[] b = new byte[4 + hash.length];
+        b[0] = (byte) (type >> 8);
+        b[1] = (byte) type;
+        b[2] = (byte) flags;
+        b[3] = (byte) hash.length;
+        System.arraycopy(hash, 0, b, 4, hash.length);
+        return b;
+    }
+
+    /** Reads the buddy icon id from TLV 0x1D of an online notice and fetches the picture when it changed. */
+    private void checkContactAvatar(ICQContact contact, TLV tlv) {
+        try {
+            ByteBuffer d = tlv.getData();
+            int end = tlv.length;
+            int pos = 0;
+            byte[] found = null;
+            int foundType = 0;
+            while (pos + 4 <= end) {
+                int type = d.readWord();
+                int flags = d.readByte() & 0xFF;
+                int len = d.readByte() & 0xFF;
+                pos += 4 + len;
+                if (pos > end) {
+                    break;
+                }
+                byte[] hash = d.readBytes(len);
+                // 02 01 d2 04 72 is the well-known "no icon" id
+                boolean none = len == 5 && hash[0] == 2 && hash[1] == 1 && (hash[2] & 0xFF) == 0xD2 && hash[3] == 4 && hash[4] == 0x72;
+                if ((type == 1 || type == 8) && len > 0 && !none && (found == null || type == 1 && foundType != 1)) {
+                    found = bartId(type, flags, hash);
+                    foundType = type;
+                }
+            }
+            if (found == null) {
+                return;
+            }
+            contact.bart = found;
+            requestContactAvatar(contact, false);
+        } catch (Exception e) {
+            Log.w("SSBI", "bad BART list of " + contact.ID, e);
+        }
+    }
+
+    /**
+     * Queues the contact's avatar for the SSBI connection. Without force it is skipped when the
+     * picture saved for this BART id is there already.
+     *
+     * @return false when it cannot go over SSBI (no BART id, or the server has no avatar service)
+     */
+    public final boolean requestContactAvatar(ICQContact contact, boolean force) {
+        byte[] bart = contact.bart;
+        if (bart == null || bart.length < 5 || !this.ssbiSupported || !this.connected) {
+            return false;
+        }
+        if (!force) {
+            String dir = resources.dataPath + this.ID + "/avatars/";
+            java.io.File pic = new java.io.File(dir + contact.ID);
+            if (pic.length() > 0 && java.util.Arrays.equals(bart, readSmallFile(new java.io.File(dir + contact.ID + ".bart")))) {
+                return true;
+            }
+        }
+        byte[] hash = new byte[bart.length - 4];
+        System.arraycopy(bart, 4, hash, 0, hash.length);
+        AvatarRequest r = new AvatarRequest(contact.ID, ((bart[0] & 0xFF) << 8) | (bart[1] & 0xFF), bart[2] & 0xFF, hash);
+        synchronized (this.avatarQueue) {
+            if (this.avatarInFlight.contains(contact.ID)) {
+                return true;
+            }
+            this.avatarQueue.put(contact.ID, r);
+        }
+        AvatarProtocol p = this.icon_proto;
+        if (p != null && p.isReady()) {
+            p.sendNext();
+        } else if (!this.ssbiRequested && (p == null || !p.connected)) {
+            this.ssbiRequested = true;
+            doRequestAvatarService();
+        }
+        return true;
+    }
+
+    /** The next avatar to ask for, now counted as in flight; null when none is waiting. */
+    final AvatarRequest nextAvatarRequest() {
+        synchronized (this.avatarQueue) {
+            java.util.Iterator<AvatarRequest> it = this.avatarQueue.values().iterator();
+            if (!it.hasNext()) {
+                return null;
+            }
+            AvatarRequest r = it.next();
+            it.remove();
+            this.avatarInFlight.add(r.uin);
+            return r;
+        }
+    }
+
+    final void avatarRequestDone(String uin) {
+        synchronized (this.avatarQueue) {
+            this.avatarInFlight.remove(uin);
+        }
+    }
+
+    /** The SSBI connection ended; ask for a new one while avatars are still waiting. */
+    final void onAvatarServiceClosed(boolean mayRetry) {
+        boolean waiting;
+        synchronized (this.avatarQueue) {
+            this.avatarInFlight.clear();
+            waiting = !this.avatarQueue.isEmpty();
+            if (!mayRetry) {
+                this.avatarQueue.clear();
+            }
+        }
+        if (mayRetry && waiting && this.connected && !this.ssbiRequested) {
+            this.ssbiRequested = true;
+            doRequestAvatarService();
+        }
+    }
+
+    private static byte[] readSmallFile(java.io.File f) {
+        if (!f.isFile() || f.length() > 300) {
+            return null;
+        }
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                byte[] b = new byte[(int) f.length()];
+                int n = 0;
+                while (n < b.length) {
+                    int r = in.read(b, n, b.length - n);
+                    if (r < 0) {
+                        return null;
+                    }
+                    n += r;
+                }
+                return b;
+            } finally {
+                in.close();
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public final void sendAuthorizationReply(String uin, int reply) {
@@ -2416,7 +2698,12 @@ public class ICQProfile extends IMProfile {
                     for (char c : ICQProfile.this.ID.toCharArray()) {
                         check ^= c;
                     }
-                    URL url = new URL("http://217.147.15.238/upload?uin=" + ICQProfile.this.ID + "&check=" + check);
+                    // the avatar server of this profile; none set = this network has no HTTP avatars
+                    String base = ICQProfile.this.network.getAvatarUrl();
+                    if (base.length() == 0) {
+                        return;
+                    }
+                    URL url = new URL(base + "/upload?uin=" + ICQProfile.this.ID + "&check=" + check);
                     HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                     conn.setDoOutput(true);
                     conn.setRequestMethod("POST");
@@ -2444,6 +2731,48 @@ public class ICQProfile extends IMProfile {
     public final void updateIconHash() {
         this.BUFFER = ICQProtocol.createUpdateIconHash(this.buddy_hash, this.buddy_name, this.buddy_group, this.buddy_id, this.sequence);
         userSend();
+    }
+
+    /** Asks the info (nickname) of a contact for "Nickname UIN"; operation type 5 changes nothing else. */
+    public final void doRequestNickname(String uin) {
+        //noinspection ShiftOutOfRange
+        int id = (((int) System.currentTimeMillis()) << 32) & 16777215;
+        // runs on the nickname thread: a buffer of its own, not the shared this.BUFFER the
+        // connection thread fills at the same time
+        ByteBuffer request = ICQProtocol.createContactInfoRequest(this.sequence, this.ID, uin, id);
+        putInfoOperation(uin, 5, id);
+        userSend(request);
+    }
+
+    /** The nicknames of contacts the server list has by UIN only, a few at a time so the server's rate limit is kept. */
+    private void requestMissingNicknames() {
+        final java.util.ArrayList<String> uins = new java.util.ArrayList<>();
+        for (ICQContact c : this.contactlist.getContacts()) {
+            if (c.needsNickname()) {
+                uins.add(c.ID);
+            }
+        }
+        if (uins.isEmpty()) {
+            return;
+        }
+        Thread t = new Thread() {
+            @Override
+            public void run() {
+                try {
+                    sleep(3000L); // after the login burst
+                    for (String uin : uins) {
+                        if (!ICQProfile.this.connected) {
+                            return;
+                        }
+                        doRequestNickname(uin);
+                        sleep(700L);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        };
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     public final void doRequestContactInfoForDisplayInSearch(String uin) {
@@ -2736,7 +3065,15 @@ public class ICQProfile extends IMProfile {
         this.visible_list.clear();
         this.invisible_list.clear();
         this.ignore_list.clear();
+        if (this.icon_proto != null) {
+            this.icon_proto.close();
+        }
         this.icon_proto = null;
+        this.ssbiRequested = false;
+        synchronized (this.avatarQueue) {
+            this.avatarQueue.clear();
+            this.avatarInFlight.clear();
+        }
         this.offlineMessages.clear();
         this.transfers.clear();
         this.info_requests.clear();
@@ -2746,6 +3083,7 @@ public class ICQProfile extends IMProfile {
         this.connected = true;
         this.connecting = false;
         startPingTask();
+        requestMissingNicknames();
         this.svc.handleChatNeedRefreshContact();
         remakeContactList();
         notifyStatusIcon();
@@ -2856,60 +3194,41 @@ public class ICQProfile extends IMProfile {
             this.useMD5Login = false;
             this.useMD5NewLogin = false;
             handleProfileStatusChanged();
-            //noinspection deprecation
-            SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this.svc);
-            //noinspection DataFlowIssue
-            int method = Integer.parseInt(sp.getString("ms_auth_method", "0"));
-            Log.v("ICQProfile", "startConnecting method=" + method);
+            // the profile's own network (server, port, authentication), see OscarNetwork
+            int method = this.network.getAuthMethod();
+            String srv = this.network.getServer();
+            String prt = String.valueOf(this.network.getPort());
+            Log.v("ICQProfile", "startConnecting method=" + method + " server=" + srv + ":" + prt);
             switch (method) {
-                case 0: // XOR authentication
+                case OscarNetwork.AUTH_MD5_OLD:
                     this.http_auth_used = false;
-                    String srv = sp.getString("ms_server", "195.66.114.37");
-                    String prt = sp.getString("ms_port", "5190");
-                    Log.v("ICQProfile", "Connecting via XOR to " + srv + ":" + prt);
+                    this.useMD5Login = true;
                     setConnectionStatus(10);
-                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_xor"), new String[]{srv, prt}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
-                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_xor"), new String[]{srv, prt}));
+                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_md5"), new String[]{srv, prt}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
+                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_md5"), new String[]{srv, prt}));
                     this.socket.connect(srv + ":" + prt);
                     break;
-                case 1: // MD5 old authentication
+                case OscarNetwork.AUTH_MD5:
                     this.http_auth_used = false;
-                    String srv2 = sp.getString("ms_server", "195.66.114.37");
-                    String prt2 = sp.getString("ms_port", "5190");
-                    this.useMD5Login = true;
-                    Log.v("ICQProfile", "Connecting via MD5 to " + srv2 + ":" + prt2);
-                    setConnectionStatus(10);
-                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_md5"), new String[]{srv2, prt2}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
-                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_md5"), new String[]{srv2, prt2}));
-                    this.socket.connect(srv2 + ":" + prt2);
-                    break;
-                case 3: // MD5 authentication
-                    this.http_auth_used = false;
-                    String srvOld = sp.getString("ms_server", "195.66.114.37");
-                    String prtOld = sp.getString("ms_port", "5190");
                     this.useMD5Login = true;
                     this.useMD5NewLogin = true;
-                    Log.v("ICQProfile", "Connecting via MD5 old to " + srvOld + ":" + prtOld);
                     setConnectionStatus(10);
-                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_md5_old"), new String[]{srvOld, prtOld}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
-                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_md5_old"), new String[]{srvOld, prtOld}));
-                    this.socket.connect(srvOld + ":" + prtOld);
+                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_md5_old"), new String[]{srv, prt}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
+                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_md5_old"), new String[]{srv, prt}));
+                    this.socket.connect(srv + ":" + prt);
                     break;
-                case 2: // HTTP authentication
+                case OscarNetwork.AUTH_HTTP:
                     this.http_auth_used = true;
                     HTTPAuthorizer authorizer = new HTTPAuthorizer(this, new http_auth_listener(this, null));
                     Log.v("ICQProfile", "Connecting via HTTP authorizer");
                     authorizer.performAuthorization();
                     break;
-                default:
+                default: // XOR
                     this.http_auth_used = false;
-                    String srvD = sp.getString("ms_server", "195.66.114.37");
-                    String prtD = sp.getString("ms_port", "5190");
-                    Log.v("ICQProfile", "Connecting via default XOR to " + srvD + ":" + prtD);
                     setConnectionStatus(10);
-                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_xor"), new String[]{srvD, prtD}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
-                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_xor"), new String[]{srvD, prtD}));
-                    this.socket.connect(srvD + ":" + prtD);
+                    jasminSvc.pla.put(this.nickname, utilities.match(resources.getString("s_icq_start_connecting_xor"), new String[]{srv, prt}), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
+                    this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_start_connecting_xor"), new String[]{srv, prt}));
+                    this.socket.connect(srv + ":" + prt);
                     break;
             }
 
@@ -2993,6 +3312,9 @@ public class ICQProfile extends IMProfile {
         this.password = pdata.pass;
         this.autoconnect = pdata.autoconnect;
         this.enabled = pdata.enabled;
+        if (pdata.oscar != null) {
+            this.network = pdata.oscar.copy();
+        }
         if (!this.enabled && this.connected) {
             disconnect();
         }

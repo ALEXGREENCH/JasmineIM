@@ -78,6 +78,7 @@ public class APP extends Application {
     public void onCreate() {
         super.onCreate();
         INSTANCE = this;
+        ru.ivansuper.jasmin.utils.EdgeToEdge.install(this);
         if (resources.service == null && resources.ctx == null) {
             resources.putContext(this);
             File profs = new File(resources.dataPath + "profiles.cfg");

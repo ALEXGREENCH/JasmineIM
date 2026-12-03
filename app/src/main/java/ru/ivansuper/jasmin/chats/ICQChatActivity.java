@@ -532,9 +532,9 @@ public class ICQChatActivity extends Chat {
         }
         if (ChatCrypto.isEnabled(conversationId())) {
             // padlock while the key is cached, hourglass+padlock while Argon2id is still running
-            nickname.setText((ChatCrypto.isUnlocked(conversationId()) ? "\uD83D\uDD12 " : "\u231B\uD83D\uDD12 ") + contact.name);
+            nickname.setText((ChatCrypto.isUnlocked(conversationId()) ? "\uD83D\uDD12 " : "\u231B\uD83D\uDD12 ") + contact.getDisplayName());
         } else {
-            nickname.setText(contact.name);
+            nickname.setText(contact.getDisplayName());
         }
         switch (contact.currentEncoding) {
             case -1:

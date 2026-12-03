@@ -468,14 +468,36 @@ public class ICQProtocol {
         return FLAP.createFlap((byte) 2, seq, snc);
     }
 
+    /**
+     * The version in the "Jasmine ver" capability: three bytes. "5.5.3" -> 5,5,3; "2026.100" (YYYY.NNN)
+     * -> 26,100,0. A part that is missing or not a number becomes 0; anything above 255 is clamped.
+     */
+    static int[] versionBytes(String version) {
+        int[] out = new int[3];
+        String[] parts = version == null ? new String[0] : version.split("\\.");
+        for (int i = 0; i < 3 && i < parts.length; i++) {
+            int v;
+            try {
+                v = Integer.parseInt(parts[i].trim());
+            } catch (NumberFormatException e) {
+                v = 0;
+            }
+            if (i == 0 && v >= 2000) {
+                v -= 2000; // a year
+            }
+            out[i] = Math.max(0, Math.min(255, v));
+        }
+        return out;
+    }
+
     public static ByteBuffer createSetUserInfo(int seq, int x, String qip_status) {
         ByteBuffer buffer = new ByteBuffer(256);
         buffer.write(utilities.hexStringToBytesArray("4a61736d696e65204943512023232323"));
         buffer.write(utilities.hexStringToBytesArray("4a61736d696e6520766572ff"));
-        String[] ver = resources.VERSION.split("\\.");
-        buffer.writeByte(Byte.parseByte(ver[0]));
-        buffer.writeByte(Byte.parseByte(ver[1]));
-        buffer.writeByte(Byte.parseByte(ver[2]));
+        int[] ver = versionBytes(resources.VERSION);
+        buffer.writeByte((byte) ver[0]);
+        buffer.writeByte((byte) ver[1]);
+        buffer.writeByte((byte) ver[2]);
         buffer.writeByte((byte) 0);
         buffer.write(utilities.hexStringToBytesArray("094600004C7F11D18222444553540000"));
         buffer.write(utilities.hexStringToBytesArray("094613494C7F11D18222444553540000"));
@@ -1084,11 +1106,9 @@ public class ICQProtocol {
         return FLAP.createFlap((byte) 2, seq, snc);
     }
 
+    /** The port with every bit inverted (TLV 0x17); the old byte arithmetic sign-extended to 0xFFxx. */
     private static int getPortCheck(int port) {
-        byte a = (byte) (port >> 8);
-        byte b = (byte) port;
-        byte b2 = (byte) (255 - b);
-        return (((byte) (255 - a)) << 8) | b2;
+        return ~port & 0xFFFF;
     }
 
     public static ByteBuffer createTransferCancel(byte[] cookie, String uin, int seq) {
@@ -1211,10 +1231,14 @@ public class ICQProtocol {
         return FLAP.createFlap((byte) 2, seq, snc);
     }
 
+    /**
+     * Keep-alive probe: a request for our own info (SNAC 01/0E), answered with 01/0F. The old
+     * malformed ICBM (04/06 + 0x09) makes mandarin.im drop the connection and 185.43.7.47 ignores
+     * it; 01/0E is answered by every server (same fix as JasmineKICQ for Symbian).
+     */
     public static ByteBuffer createInvalidPacket(int seq) {
-        ByteBuffer buffer = new ByteBuffer(64);
-        buffer.writeByte((byte) 9);
-        ByteBuffer snc = SNAC.createSnac(4, 6, 0, 15, buffer);
+        ByteBuffer buffer = new ByteBuffer(0);
+        ByteBuffer snc = SNAC.createSnac(1, 14, 0, 14, buffer);
         return FLAP.createFlap((byte) 2, seq, snc);
     }
 

@@ -90,13 +90,23 @@ def canonical(data, require_utf16=False):
     return data
 
 
+def built_apk(variant):
+    """The APK Gradle built for a variant. app/build.gradle names it after the version
+    (app-debug-<ver>-b<N>.apk, JasmineIM-symnok-<ver>[-unsigned].apk), so it is found by
+    folder; the newest one if several are there."""
+    found = sorted((ROOT / 'app/build/outputs/apk' / variant).glob('*.apk'), key=lambda p: p.stat().st_mtime)
+    if not found:
+        raise SystemExit(f'No {variant} APK in app/build/outputs/apk/{variant}: build it first')
+    return found[-1]
+
+
 def check(variant):
     if variant == 'debug':
         directory = ROOT / 'app/build/intermediates/linked_resources_binary_format/debug/processDebugResources'
-        apk = ROOT / 'app/build/outputs/apk/debug/app-debug.apk'
+        apk = built_apk('debug')
     else:
         directory = ROOT / 'app/build/intermediates/optimized_processed_res/release/optimizeReleaseResources'
-        apk = ROOT / 'app/build/outputs/apk/release/app-release-unsigned.apk'
+        apk = built_apk('release')
     candidates = list(directory.glob('*.ap_'))
     assert len(candidates) == 1, f'Build {variant} first'
     check_packaging(apk)

@@ -337,11 +337,14 @@ public class MyTextView extends View implements Handler.Callback {
                 i++;
             }
         }
-        this.mContextMenu = new Dialog(resources.service, R.style.DialogTheme);
+        this.mContextMenu = new Dialog(getContext(), R.style.DialogTheme);
         Window window = this.mContextMenu.getWindow();
         //noinspection DataFlowIssue
         WindowManager.LayoutParams lp = window.getAttributes();
-        lp.type = WindowManager.LayoutParams.TYPE_SYSTEM_ALERT;
+        // attached to the window this text is in: the system-alert window it used to be is refused
+        // on Android 8+ (BadTokenException), and the view may have been built with the app context
+        lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG;
+        lp.token = getWindowToken();
         lp.gravity = Gravity.CENTER;
         lp.width = (int) (getWidth() * 0.8d);
         lp.windowAnimations = 0;

@@ -2,6 +2,29 @@ plugins {
     id 'com.android.application'
 }
 
+// Internal build number for telling builds apart: build-number.txt in the project root,
+// raised by one on every run that assembles, installs or bundles, and put in the APK name,
+// e.g. app-debug-5.5.3-b12.apk. A sync or a clean leaves it alone.
+def buildNumberFile = rootProject.file('build-number.txt')
+def buildNumber = buildNumberFile.exists() ? buildNumberFile.text.trim().toInteger() : 0
+if (gradle.startParameter.taskNames.any { def t = it.toLowerCase(); t.contains('assemble') || t.contains('install') || t.contains('bundle') }) {
+    buildNumber++
+    buildNumberFile.text = buildNumber.toString()
+}
+
+// App version YYYY.NNN, kept in version.txt in the project root. Every run that builds the release
+// installer (assembleRelease, bundleRelease, installRelease, or plain assemble/build) raises NNN by one
+// first, so each installer handed out has its own version. Debug builds use the current version.
+def versionFile = rootProject.file('version.txt')
+def appVersion = versionFile.exists() ? versionFile.text.trim() : '2026.100'
+if (gradle.startParameter.taskNames.any { def t = it.toLowerCase().replaceAll(/^.*:/, ''); t.contains('release') && (t.startsWith('assemble') || t.startsWith('bundle') || t.startsWith('install')) || t == 'assemble' || t == 'build' }) {
+    def parts = appVersion.split('\\.')
+    appVersion = parts[0] + '.' + String.format('%03d', parts[1].toInteger() + 1)
+    versionFile.text = appVersion
+}
+// versionCode is the version without the dot: 2026.101 -> 2026101
+def appVersionCode = appVersion.replace('.', '').toInteger()
+
 android {
     // Run with -PlegacyApiCheck to gate API compatibility without suppressing
     // the project's other lint findings in normal lint runs.
@@ -11,7 +34,7 @@ android {
         }
     }
     //noinspection GradleDependency
-    compileSdk 32
+    compileSdk 36
 
     androidResources {
         // Required for installation on Android 11+ with targetSdk >= 30,
@@ -23,15 +46,41 @@ android {
         applicationId "ru.ivansuper.jasmin"
         minSdk 4
         //noinspection ExpiredTargetSdkVersion
-        targetSdk 32
-        versionCode 30
-        versionName "5.5.3"
+        targetSdk 36
+        // from version.txt (see the top of this file)
+        versionCode appVersionCode
+        versionName appVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         useLibrary 'org.apache.http.legacy'
     }
 
+    // Release key: jasmineim-release.keystore + signing.properties in the project root, both git-ignored.
+    // Without them the release build stays unsigned (and cannot be installed).
+    def signingFile = rootProject.file('signing.properties')
+    def signingProps = new Properties()
+    if (signingFile.exists()) {
+        signingFile.withInputStream { signingProps.load(it) }
+    }
+    signingConfigs {
+        if (signingProps['storeFile'] && rootProject.file(signingProps['storeFile']).exists()) {
+            release {
+                storeFile rootProject.file(signingProps['storeFile'])
+                storePassword signingProps['storePassword']
+                keyAlias signingProps['keyAlias']
+                keyPassword signingProps['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (signingConfigs.findByName('release') != null) {
+                signingConfig signingConfigs.release
+            }
+            // The 9-patches in res/ are compiled already (plain .png with an npTc chunk). Crunching
+            // re-encodes them without that chunk, and the release then crashes casting
+            // BitmapDrawable to NinePatchDrawable (RosterItemView). Debug never crunches.
+            crunchPngs false
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -41,6 +90,38 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
     namespace 'ru.ivansuper.jasmin'
+
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            if (variant.buildType.name == 'release') {
+                // the installer handed out: JasmineIM-symnok-<version>.apk
+                outputFileName = "JasmineIM-symnok-${variant.versionName}${variant.signingConfig == null ? '-unsigned' : ''}.apk"
+            } else {
+                outputFileName = "app-${variant.name}-${variant.versionName}-b${buildNumber}.apk"
+            }
+        }
+        // AGP empties outputs/apk/<variant> on every build; every APK is kept in builds/ as well.
+        // A release of the same version built again does not overwrite the earlier one: that one
+        // is renamed first, with its build time added.
+        variant.assembleProvider.configure { t ->
+            t.doLast {
+                def archive = rootProject.file('builds')
+                archive.mkdirs()
+                variant.outputs.each { o ->
+                    def target = new File(archive, o.outputFile.name)
+                    if (target.exists()) {
+                        def stamp = new Date(target.lastModified()).format('yyyyMMdd-HHmmss')
+                        def base = target.name.replaceAll(/\.apk$/, '')
+                        target.renameTo(new File(archive, "${base}-${stamp}.apk"))
+                    }
+                    project.copy {
+                        from o.outputFile
+                        into archive
+                    }
+                }
+            }
+        }
+    }
 }
 
 dependencies {

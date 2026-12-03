@@ -28,6 +28,8 @@ public class InfoOperation {
     /** @noinspection unused*/
     public static final int UPDATE_CONTACT = 3;
     public int id;
+    /** The sequence number inside the meta request, which the server echoes in its reply; -1 when unknown. */
+    public int metaSeq = -1;
     public int type;
     public String uin;
 

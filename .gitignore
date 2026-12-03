@@ -15,3 +15,6 @@
 .cxx
 local.properties
 /.idea/
+/builds/
+/jasmineim-release.keystore
+/signing.properties
