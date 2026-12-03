@@ -23,7 +23,8 @@ public final class OscarNetwork {
     // added after CUSTOM, whose value is stored in profiles already
     public static final int LOGON = 3;
     public static final int NINA = 4;
-    private static final int LAST_NETWORK = NINA;
+    public static final int JIMM = 5;
+    private static final int LAST_NETWORK = JIMM;
 
     /** The values of R.array.auth_methods_values. */
     public static final int AUTH_XOR = 0;
@@ -43,6 +44,9 @@ public final class OscarNetwork {
     public static final String LOGON_SERVER = "logon.chat";
     /** NINA (nina.chat): no file proxy, no HTTP avatars; sends 01/15 after 01/03 (see ICQProfile). */
     public static final String NINA_SERVER = "login.oscar.nina.chat";
+    /** Jimm.Online: plain OSCAR on 5190 (TLS on 5193), XOR and MD5 logins; avatars over SSBI, no file proxy.
+     *  It sends the contacts' presence only at 01/02, so that goes after 01/1E and 13/07 (see ICQProfile). */
+    public static final String JIMM_SERVER = "icq.jimm.online";
     public static final int DEFAULT_PORT = 5190;
     public static final int DEFAULT_FT_PORT = 5191;
 
@@ -107,6 +111,11 @@ public final class OscarNetwork {
                 n.ftServer = "";
                 n.avatarUrl = "";
                 n.authMethod = AUTH_XOR;
+                break;
+            case JIMM:
+                n.server = JIMM_SERVER;
+                n.ftServer = "";
+                n.avatarUrl = "";
                 break;
             default:
                 n.network = CUSTOM;
@@ -175,6 +184,9 @@ public final class OscarNetwork {
         }
         if (s.equals(NINA_SERVER) || s.equals("oscar.nina.chat") || s.equals("nina.chat")) {
             return NINA;
+        }
+        if (s.equals(JIMM_SERVER) || s.equals("jimm.online")) {
+            return JIMM;
         }
         return CUSTOM;
     }

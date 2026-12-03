@@ -406,6 +406,7 @@ s_profile_network_kicq := KICQ
 s_profile_network_mandarin := Mandarin
 s_profile_network_logon := logon.chat
 s_profile_network_nina := NINA (nina.chat)
+s_profile_network_jimm := Jimm.Online
 s_profile_network_custom := Другой сервер
 s_profile_network_summary := сервер %%%1:%%%2
 s_profile_network_file_proxy := прокси файлов %%%1:%%%2

@@ -216,6 +216,7 @@ public class ProfilesActivity extends Activity {
             nets.put(resources.getString("s_profile_network_mandarin"), OscarNetwork.MANDARIN);
             nets.put(resources.getString("s_profile_network_logon"), OscarNetwork.LOGON);
             nets.put(resources.getString("s_profile_network_nina"), OscarNetwork.NINA);
+            nets.put(resources.getString("s_profile_network_jimm"), OscarNetwork.JIMM);
             nets.put(resources.getString("s_profile_network_custom"), OscarNetwork.CUSTOM);
             network.setAdapter(nets);
             // the list order is not the order of the ids: select by id

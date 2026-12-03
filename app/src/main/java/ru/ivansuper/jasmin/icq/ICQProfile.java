@@ -761,8 +761,6 @@ public class ICQProfile extends IMProfile {
             send();
             this.BUFFER = ICQProtocol.createSetICBM(this.sequence);
             send();
-            this.BUFFER = ICQProtocol.createClientReady(this.sequence);
-            send();
             if (this.qip_status != null) {
                 this.status = 0;
             }
@@ -777,6 +775,10 @@ public class ICQProfile extends IMProfile {
             jasminSvc.pla.put(this.nickname, resources.getString("s_icq_starting_session"), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
             this.svc.put_log(this.nickname + ": " + resources.getString("s_icq_starting_session"));
             this.BUFFER = ICQProtocol.createRosterAck(this.sequence);
+            send();
+            // 01/02 last, after our status (01/1E) and the roster activation (13/07): Jimm.Online sends
+            // the contacts' presence only at client ready, so before them nobody would show online
+            this.BUFFER = ICQProtocol.createClientReady(this.sequence);
             send();
             jasminSvc.pla.put(this.nickname, resources.getString("s_icq_offline_msgs_req"), null, null, popup_log_adapter.INFO_DISPLAY_TIME, null);
             this.svc.put_log(this.nickname + ": " + resources.getString("s_icq_offline_msgs_req"));

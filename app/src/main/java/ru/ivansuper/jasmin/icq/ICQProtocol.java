@@ -468,14 +468,36 @@ public class ICQProtocol {
         return FLAP.createFlap((byte) 2, seq, snc);
     }
 
+    /**
+     * The version in the "Jasmine ver" capability: three bytes. "5.5.3" -> 5,5,3; "2026.100" (YYYY.NNN)
+     * -> 26,100,0. A part that is missing or not a number becomes 0; anything above 255 is clamped.
+     */
+    static int[] versionBytes(String version) {
+        int[] out = new int[3];
+        String[] parts = version == null ? new String[0] : version.split("\\.");
+        for (int i = 0; i < 3 && i < parts.length; i++) {
+            int v;
+            try {
+                v = Integer.parseInt(parts[i].trim());
+            } catch (NumberFormatException e) {
+                v = 0;
+            }
+            if (i == 0 && v >= 2000) {
+                v -= 2000; // a year
+            }
+            out[i] = Math.max(0, Math.min(255, v));
+        }
+        return out;
+    }
+
     public static ByteBuffer createSetUserInfo(int seq, int x, String qip_status) {
         ByteBuffer buffer = new ByteBuffer(256);
         buffer.write(utilities.hexStringToBytesArray("4a61736d696e65204943512023232323"));
         buffer.write(utilities.hexStringToBytesArray("4a61736d696e6520766572ff"));
-        String[] ver = resources.VERSION.split("\\.");
-        buffer.writeByte(Byte.parseByte(ver[0]));
-        buffer.writeByte(Byte.parseByte(ver[1]));
-        buffer.writeByte(Byte.parseByte(ver[2]));
+        int[] ver = versionBytes(resources.VERSION);
+        buffer.writeByte((byte) ver[0]);
+        buffer.writeByte((byte) ver[1]);
+        buffer.writeByte((byte) ver[2]);
         buffer.writeByte((byte) 0);
         buffer.write(utilities.hexStringToBytesArray("094600004C7F11D18222444553540000"));
         buffer.write(utilities.hexStringToBytesArray("094613494C7F11D18222444553540000"));
