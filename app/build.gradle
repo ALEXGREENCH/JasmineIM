@@ -12,6 +12,19 @@ if (gradle.startParameter.taskNames.any { def t = it.toLowerCase(); t.contains('
     buildNumberFile.text = buildNumber.toString()
 }
 
+// App version YYYY.NNN, kept in version.txt in the project root. Every run that builds the release
+// installer (assembleRelease, bundleRelease, installRelease, or plain assemble/build) raises NNN by one
+// first, so each installer handed out has its own version. Debug builds use the current version.
+def versionFile = rootProject.file('version.txt')
+def appVersion = versionFile.exists() ? versionFile.text.trim() : '2026.100'
+if (gradle.startParameter.taskNames.any { def t = it.toLowerCase().replaceAll(/^.*:/, ''); t.contains('release') && (t.startsWith('assemble') || t.startsWith('bundle') || t.startsWith('install')) || t == 'assemble' || t == 'build' }) {
+    def parts = appVersion.split('\\.')
+    appVersion = parts[0] + '.' + String.format('%03d', parts[1].toInteger() + 1)
+    versionFile.text = appVersion
+}
+// versionCode is the version without the dot: 2026.101 -> 2026101
+def appVersionCode = appVersion.replace('.', '').toInteger()
+
 android {
     // Run with -PlegacyApiCheck to gate API compatibility without suppressing
     // the project's other lint findings in normal lint runs.
@@ -34,9 +47,9 @@ android {
         minSdk 4
         //noinspection ExpiredTargetSdkVersion
         targetSdk 32
-        // versionName YYYY.NNN; versionCode is the same number without the dot (2026.100 -> 2026100)
-        versionCode 2026100
-        versionName "2026.100"
+        // from version.txt (see the top of this file)
+        versionCode appVersionCode
+        versionName appVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         useLibrary 'org.apache.http.legacy'
     }

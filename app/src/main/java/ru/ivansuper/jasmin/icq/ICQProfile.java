@@ -908,10 +908,11 @@ public class ICQProfile extends IMProfile {
     private void handleAuthorizationRequest(ByteBuffer data, int flags) {
         String reason;
         this.svc.playEvent(3);
-        if (flags == 32768) {
+        if ((flags & 0x8000) != 0) {
             data.skip(data.readWord());
         }
-        String sUIN = data.readStringAscii(data.readByte());
+        String sUIN = data.readStringAscii(data.readByte() & 0xFF);
+        Log.i("ICQProfile", this.ID + " authorization request from " + sUIN);
         int len = data.readWord();
         int backup = data.readPos;
         try {
@@ -923,6 +924,26 @@ public class ICQProfile extends IMProfile {
             e.printStackTrace();
         }
         ICQContact contact = this.contactlist.getContactByUIN(sUIN);
+        if (contact == null) {
+            // someone not in the list: a temporary contact, like the sender of a message, so the
+            // request opens as a chat with Authorize / Deny instead of a line in the log
+            contact = new ICQContact();
+            contact.ID = sUIN;
+            contact.name = sUIN;
+            contact.profile = this;
+            contact.group = -1;
+            contact.id = 0;
+            contact.status = 0;
+            contact.init();
+            contact.added = false;
+            this.contactlist.put(contact);
+            this.contactlist.sort();
+            //noinspection ShiftOutOfRange
+            int id = (((int) System.currentTimeMillis()) << 32) & 16777215;
+            this.BUFFER = ICQProtocol.createContactInfoRequest(this.sequence, this.ID, sUIN, id);
+            putInfoOperation(sUIN, 1, id);
+            userSend();
+        }
         if (contact != null) {
             if (!ICQChatActivity.VISIBLE || ICQChatActivity.contact != contact) {
                 contact.setHasUnreadMessages();
@@ -1559,6 +1580,11 @@ public class ICQProfile extends IMProfile {
                         if (operation.type == 1) {
                             contact.name = nick;
                         }
+                        if (operation.type == 5 || operation.type == 1) {
+                            // shown as "Nickname UIN" (ICQContact.getDisplayName)
+                            remakeContactList();
+                            this.svc.handleChatNeedRefreshContact();
+                        }
                         if (operation.type == 2) {
                             //noinspection ConstantValue
                             if (nick != null && !nick.trim().equals("")) {
@@ -2180,11 +2206,19 @@ public class ICQProfile extends IMProfile {
                 return;
             case 131080:
                 if (result == 0 && this.lastAdd != null) {
-                    proceedLocalAddContact((ICQContact) this.lastAdd.object);
-                    if (((ICQContact) this.lastAdd.object).authorized) {
+                    ICQContact added = (ICQContact) this.lastAdd.object;
+                    proceedLocalAddContact(added);
+                    if (added.authorized) {
                         makeToast(resources.getString("s_icq_contact_added"));
                     } else {
                         makeToast(resources.getString("s_icq_auth_contact_added"));
+                    }
+                    // ask the contact for authorization right away (it was only in the chat menu): a
+                    // server that needs it shows nothing until it is granted, and the other side
+                    // sees who added them and can add back
+                    sendAuthorizationRequest(added.ID);
+                    if (added.needsNickname()) {
+                        doRequestNickname(added.ID);
                     }
                 } else {
                     if (result == 14) {
@@ -2659,6 +2693,46 @@ public class ICQProfile extends IMProfile {
         userSend();
     }
 
+    /** Asks the info (nickname) of a contact for "Nickname UIN"; operation type 5 changes nothing else. */
+    public final void doRequestNickname(String uin) {
+        //noinspection ShiftOutOfRange
+        int id = (((int) System.currentTimeMillis()) << 32) & 16777215;
+        this.BUFFER = ICQProtocol.createContactInfoRequest(this.sequence, this.ID, uin, id);
+        putInfoOperation(uin, 5, id);
+        userSend();
+    }
+
+    /** The nicknames of contacts the server list has by UIN only, a few at a time so the server's rate limit is kept. */
+    private void requestMissingNicknames() {
+        final java.util.ArrayList<String> uins = new java.util.ArrayList<>();
+        for (ICQContact c : this.contactlist.getContacts()) {
+            if (c.needsNickname()) {
+                uins.add(c.ID);
+            }
+        }
+        if (uins.isEmpty()) {
+            return;
+        }
+        Thread t = new Thread() {
+            @Override
+            public void run() {
+                try {
+                    sleep(3000L); // after the login burst
+                    for (String uin : uins) {
+                        if (!ICQProfile.this.connected) {
+                            return;
+                        }
+                        doRequestNickname(uin);
+                        sleep(700L);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        };
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     public final void doRequestContactInfoForDisplayInSearch(String uin) {
         //noinspection ShiftOutOfRange
         int id = (((int) System.currentTimeMillis()) << 32) & 16777215;
@@ -2967,6 +3041,7 @@ public class ICQProfile extends IMProfile {
         this.connected = true;
         this.connecting = false;
         startPingTask();
+        requestMissingNicknames();
         this.svc.handleChatNeedRefreshContact();
         remakeContactList();
         notifyStatusIcon();

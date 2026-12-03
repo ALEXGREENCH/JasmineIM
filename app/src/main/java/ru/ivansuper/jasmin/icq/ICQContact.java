@@ -63,6 +63,33 @@ public class ICQContact extends ContactlistItem {
     /** Bit in the (formerly reserved) flags int of a UNI16 history record: the message was end-to-end encrypted. */
     public static final int HISTORY_FLAG_ENCRYPTED = 1;
     public Drawable avatar;
+
+    /**
+     * The name shown in the contact list and the chat header: "Nickname UIN". The nickname is the
+     * name in the server list or, when that is only the UIN, the nickname from the contact's info.
+     * Just the UIN while no nickname is known; a name that holds the UIN already is shown as it is.
+     */
+    public final String getDisplayName() {
+        String base = this.name == null ? "" : this.name.trim();
+        if (base.length() == 0 || base.equals(this.ID)) {
+            String nick = this.inf.nickname == null ? "" : this.inf.nickname.trim();
+            base = nick.equals(this.ID) ? "" : nick;
+        }
+        if (base.length() == 0) {
+            return this.ID;
+        }
+        if (this.ID == null || base.contains(this.ID)) {
+            return base;
+        }
+        return base + " " + this.ID;
+    }
+
+    /** No nickname yet: the server list has only the UIN and the info has not told one. */
+    public final boolean needsNickname() {
+        String base = this.name == null ? "" : this.name.trim();
+        String nick = this.inf.nickname == null ? "" : this.inf.nickname.trim();
+        return (base.length() == 0 || base.equals(this.ID)) && (nick.length() == 0 || nick.equals(this.ID));
+    }
     /** The BART id of the buddy icon from the last online notice (type word, flags, length, hash); null when none. */
     public byte[] bart;
     public String away_status;
