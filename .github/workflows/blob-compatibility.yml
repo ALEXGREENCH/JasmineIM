@@ -41,8 +41,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-32' 'build-tools;34.0.0'
+      # v4: v3 installed the 'tools' package, which Google no longer serves
+      - uses: android-actions/setup-android@v4
+      # android-36 to build (compileSdk); android-32 for the compatibility checks
+      - run: sdkmanager 'platforms;android-36' 'platforms;android-32' 'build-tools;34.0.0'
       - run: bash gradlew :app:assembleDebug :app:assembleRelease --console=plain
       - run: bash gradlew :app:lintDebug -PlegacyApiCheck --console=plain
       - run: python compatibility/check_android_api.py --self-test

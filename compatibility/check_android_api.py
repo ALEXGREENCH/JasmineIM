@@ -113,6 +113,15 @@ def audit(classes, api):
     return sorted(set(errors))
 
 
+def built_apk(variant):
+    """The APK Gradle built for a variant. app/build.gradle names it after the version
+    (app-debug-<ver>-b<N>.apk), so it is found by folder; the newest one if several are there."""
+    found = sorted((ROOT / 'app/build/outputs/apk' / variant).glob('*.apk'), key=lambda p: p.stat().st_mtime)
+    if not found:
+        raise SystemExit(f'No {variant} APK in app/build/outputs/apk/{variant}: build it first')
+    return found[-1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-test', action='store_true')
@@ -125,7 +134,7 @@ def main():
     errors = audit(classes, api)
     if errors: raise SystemExit('\n'.join(errors))
     print(f'PASS: {len(classes)} compiled classes checked for isolated post-API-4 references')
-    apk = ROOT / 'app/build/outputs/apk/debug/app-debug.apk'
+    apk = built_apk('debug')
     with zipfile.ZipFile(apk) as archive:
         dex = [name for name in archive.namelist() if name.endswith('.dex')]
         assert dex == ['classes.dex'], 'Donut needs a single DEX without a multidex loader'
