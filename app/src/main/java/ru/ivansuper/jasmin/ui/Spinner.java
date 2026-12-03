@@ -86,13 +86,15 @@ public class Spinner extends View {
     }
 
     private void showPicker() {
-        this.mPicker = new Dialog(resources.service, R.style.DialogTheme);
+        this.mPicker = new Dialog(getContext(), R.style.DialogTheme);
         Window window = this.mPicker.getWindow();
         resources.attachDialogStyle(window);
         int w = getWidth();
         //noinspection DataFlowIssue
         WindowManager.LayoutParams lp = window.getAttributes();
-        lp.type = WindowManager.LayoutParams.TYPE_SYSTEM_ALERT;
+        // attached to the window the spinner is in, not a system alert (refused on Android 8+)
+        lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG;
+        lp.token = getWindowToken();
         lp.gravity = Gravity.CENTER;
         lp.width = w;
         lp.windowAnimations = 0;

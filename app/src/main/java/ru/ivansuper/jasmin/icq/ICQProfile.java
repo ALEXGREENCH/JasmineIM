@@ -534,8 +534,12 @@ public class ICQProfile extends IMProfile {
 
         TLV tlv9 = list.getTLV(9);
         if (tlv9 != null) {
+            // a word (1 = signed on from another place); some servers send it as one byte, which
+            // made readWord throw, so the "goodbye" was skipped and the socket error reconnected
             ByteBuffer buf = tlv9.getData();
-            if (buf.readWord() == 1) {
+            int reason = tlv9.length >= 2 ? buf.readWord() : (tlv9.length == 1 ? buf.readByte() & 0xFF : 0);
+            Log.i("ICQProfile", this.ID + " disconnected by the server, reason " + reason);
+            if (reason == 1) {
                 this.svc.showMessageInContactList(
                         this.ID,
                         resources.getString("s_icq_used_on_another_device")

@@ -33,12 +33,7 @@ import ru.ivansuper.jasmin.utils.SystemBarUtils;
  */
 public class main extends Activity implements Handler.Callback {
 
-    ////public static final String POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
-
-    private static final int FOREGROUND_SERVICE_PERMISSION_REQUEST = 112;
-    private static final int READ_PHONE_STATE_PERMISSION_REQUEST = 113;
-    private static final int READ_STORAGE_PERMISSION_REQUEST = 114;
-    ////private static final int POST_NOTIFICATIONS_PERMISSION_REQUEST = 115;
+    private static final int RUNTIME_PERMISSIONS_REQUEST = 112;
 
     private final Handler handler = new Handler(this);
     private jasminSvc jasminService;
@@ -92,47 +87,35 @@ public class main extends Activity implements Handler.Callback {
         };
     }
 
+    /**
+     * Asks the runtime permissions the app uses, then starts the service whatever the answers: each
+     * one only turns a feature off. Android 13+: notifications (without it the messages and the
+     * service icon are not shown) and media for the file browser; READ_EXTERNAL_STORAGE is always
+     * refused there, and the service used to wait for it, so the app hung on the splash.
+     */
     private void checkPermissionsAndStartService() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            boolean needsForegroundServicePermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                    AndroidCompat.checkSelfPermission(this, Manifest.permission.FOREGROUND_SERVICE) != PackageManager.PERMISSION_GRANTED;
-
-            boolean needsReadPhoneStatePermission =
-                    AndroidCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED;
-
-            boolean needsReadStoragePermission =
-                    AndroidCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED;
-
-            ////boolean needsPostNotificationsPermission =
-            ////        Build.VERSION.SDK_INT >= 33 &&
-            ////                AndroidCompat.checkSelfPermission(this, POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
-
-            if (needsForegroundServicePermission || needsReadPhoneStatePermission ||
-                    ////needsReadStoragePermission || needsPostNotificationsPermission) {
-                    needsReadStoragePermission) {
-                int size = 0;
-                if (needsForegroundServicePermission) size++;
-                if (needsReadPhoneStatePermission) size++;
-                if (needsReadStoragePermission) size++;
-                ///if (needsPostNotificationsPermission) size++;
-                String[] permissions = new String[size];
-                int i = 0;
-                if (needsForegroundServicePermission) permissions[i++] = Manifest.permission.FOREGROUND_SERVICE;
-                if (needsReadPhoneStatePermission) permissions[i++] = Manifest.permission.READ_PHONE_STATE;
-                if (needsReadStoragePermission) permissions[i++] = Manifest.permission.READ_EXTERNAL_STORAGE;
-                ////if (needsPostNotificationsPermission) permissions[i] = POST_NOTIFICATIONS;
-
-                ////int requestCode = needsPostNotificationsPermission
-                ////        ? POST_NOTIFICATIONS_PERMISSION_REQUEST
-                ////        : (needsReadStoragePermission ? READ_STORAGE_PERMISSION_REQUEST : READ_PHONE_STATE_PERMISSION_REQUEST);
-
-                int requestCode = needsReadStoragePermission ? READ_STORAGE_PERMISSION_REQUEST : READ_PHONE_STATE_PERMISSION_REQUEST;
-
-                AndroidCompat.requestPermissions(this, permissions, requestCode);
+        if (Build.VERSION.SDK_INT >= 23) {
+            java.util.ArrayList<String> wanted = new java.util.ArrayList<>();
+            if (Build.VERSION.SDK_INT >= 33) {
+                wanted.add("android.permission.POST_NOTIFICATIONS");
+                wanted.add("android.permission.READ_MEDIA_IMAGES");
+                wanted.add("android.permission.READ_MEDIA_VIDEO");
+                wanted.add("android.permission.READ_MEDIA_AUDIO");
+            } else {
+                wanted.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            }
+            wanted.add(Manifest.permission.READ_PHONE_STATE); // call state: quiet sounds during a call
+            java.util.ArrayList<String> missing = new java.util.ArrayList<>();
+            for (String permission : wanted) {
+                if (AndroidCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
+                    missing.add(permission);
+                }
+            }
+            if (!missing.isEmpty()) {
+                AndroidCompat.requestPermissions(this, missing.toArray(new String[0]), RUNTIME_PERMISSIONS_REQUEST);
                 return;
             }
         }
-
         startJasminService();
     }
 
@@ -234,22 +217,8 @@ public class main extends Activity implements Handler.Callback {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         // Activity's default callback is empty; invoking it would break Donut verification.
-        if (requestCode == FOREGROUND_SERVICE_PERMISSION_REQUEST ||
-                requestCode == READ_PHONE_STATE_PERMISSION_REQUEST ||
-                requestCode == READ_STORAGE_PERMISSION_REQUEST) {
-            boolean granted = true;
-            for (int result : grantResults) {
-                if (result != PackageManager.PERMISSION_GRANTED) {
-                    granted = false;
-                    break;
-                }
-            }
-            //noinspection StatementWithEmptyBody
-            if (granted) {
-                startJasminService();
-            } else {
-                ///
-            }
+        if (requestCode == RUNTIME_PERMISSIONS_REQUEST) {
+            startJasminService();
         }
     }
 }

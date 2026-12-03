@@ -1,5 +1,6 @@
 package ru.ivansuper.jasmin;
 
+import ru.ivansuper.jasmin.compat.AndroidCompat;
 import android.annotation.SuppressLint;
 import android.app.Dialog;
 import android.content.Context;
@@ -420,10 +421,39 @@ public class ContactListActivity extends JFragmentActivity implements Handler.Ca
         }
     }
 
+    private static boolean batteryOptimizationChecked;
+
+    /**
+     * Android 6+: under battery optimization Doze cuts the app's network while the screen is off,
+     * so messages stop until the phone wakes. Asks once (the system dialog) to leave the app out;
+     * it can be changed later in the system's battery settings.
+     */
+    private void askBatteryOptimizationOnce() {
+        if (batteryOptimizationChecked) {
+            return;
+        }
+        batteryOptimizationChecked = true;
+        if (AndroidCompat.isIgnoringBatteryOptimizations(this)) {
+            return;
+        }
+        //noinspection deprecation
+        android.content.SharedPreferences sp = android.preference.PreferenceManager.getDefaultSharedPreferences(this);
+        if (sp.getBoolean("battery_optimization_asked", false)) {
+            return;
+        }
+        AndroidCompat.apply(sp.edit().putBoolean("battery_optimization_asked", true));
+        try {
+            startActivity(AndroidCompat.batteryOptimizationRequest(this));
+        } catch (Exception ignored) {
+            // no such screen on this phone
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
         localOnResume();
+        askBatteryOptimizationOnce();
         Intent i = getIntent();
         String action = i.getAction();
         if (action != null) {

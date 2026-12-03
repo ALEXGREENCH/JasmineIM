@@ -34,7 +34,7 @@ android {
         }
     }
     //noinspection GradleDependency
-    compileSdk 32
+    compileSdk 36
 
     androidResources {
         // Required for installation on Android 11+ with targetSdk >= 30,
@@ -46,7 +46,7 @@ android {
         applicationId "ru.ivansuper.jasmin"
         minSdk 4
         //noinspection ExpiredTargetSdkVersion
-        targetSdk 32
+        targetSdk 36
         // from version.txt (see the top of this file)
         versionCode appVersionCode
         versionName appVersion

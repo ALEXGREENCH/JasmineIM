@@ -201,9 +201,10 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         if (handler != null) {
             Intent act = new Intent();
             act.setAction(ACTION_PING);
+            act.setPackage(getPackageName()); // to this app only
             act.putExtra("ID", handler.id);
             PendingIntent intent = PendingIntent.getBroadcast(this, REQUEST_CODE_PING, act, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            alarmManager.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + interval, intent);
+            AndroidCompat.setWakeupAlarm(alarmManager, System.currentTimeMillis() + interval, intent);
             this.pendingIntentHandlers.add(handler);
             Log.e("TimedTask", "Added: " + handler.id + "     interval: " + interval);
         }
@@ -335,7 +336,14 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
             createMessageNotificationChannels();
         }
         currentTrayIcon = R.drawable.not_connected;
-        AndroidCompat.startForeground(this, 65331, getNotification(currentTrayIcon));
+        try {
+            AndroidCompat.startForeground(this, 65331, getNotification(currentTrayIcon));
+        } catch (RuntimeException e) {
+            // Android 12+: the system restarting the sticky service while the app is in the background
+            // may not go foreground (ForegroundServiceStartNotAllowedException); it runs on as a plain
+            // service until the app is opened again
+            Log.w("jasminSvc", "startForeground refused", e);
+        }
     }
 
     @SuppressLint("UseRequiresApi")
@@ -461,7 +469,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         INTENT_FILTER.addAction("ru.ivansuper.jasmin.REQUEST_STATE");
         initPluginsKernel();
         this.receiver = new BReceiver(this);
-        registerReceiver(this.receiver, INTENT_FILTER);
+        AndroidCompat.registerReceiver(this, this.receiver, INTENT_FILTER);
         if (this.sharedPreferences.getBoolean("ms_wake_lock", false)) {
             PowerManager pMan = (PowerManager) getSystemService(Context.POWER_SERVICE);
             this.wakeLock = pMan.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ru.ivansuper.jasmin_wake");

@@ -2,6 +2,10 @@ package ru.ivansuper.jasmin.compat;
 
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Service;
@@ -49,6 +53,32 @@ public final class AndroidCompat {
     public static void startService(Context context, Intent intent) {
         if (Build.VERSION.SDK_INT >= 26) Api26.startService(context, intent);
         else context.startService(intent);
+    }
+
+    /**
+     * A receiver registered at run time. Android 14+ (target 34) throws unless it says whether other
+     * apps may send to it; Jasmine's plugins do (EventTranslator, REQUEST_STATE), so exported.
+     */
+    public static void registerReceiver(Context context, BroadcastReceiver receiver, IntentFilter filter) {
+        if (Build.VERSION.SDK_INT >= 33) Api33.registerExported(context, receiver, filter);
+        else context.registerReceiver(receiver, filter);
+    }
+
+    /** A wake-up alarm that also fires in Doze (at most every ~9 minutes there) on Android 6+. */
+    public static void setWakeupAlarm(AlarmManager alarms, long triggerAtMillis, PendingIntent intent) {
+        if (Build.VERSION.SDK_INT >= 23) Api23.setAndAllowWhileIdle(alarms, triggerAtMillis, intent);
+        else alarms.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, intent);
+    }
+
+    /** Android 6+: true when the app is not under battery optimization (Doze cuts its network otherwise). */
+    public static boolean isIgnoringBatteryOptimizations(Context context) {
+        return Build.VERSION.SDK_INT < 23 || Api23.isIgnoringBatteryOptimizations(context);
+    }
+
+    /** The system dialog that asks to leave the app out of battery optimization. */
+    public static Intent batteryOptimizationRequest(Context context) {
+        return new Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+                .setData(android.net.Uri.parse("package:" + context.getPackageName()));
     }
 
     public static File externalFilesDir(Context context) {
@@ -128,6 +158,19 @@ public final class AndroidCompat {
     private static class Api23 {
         static int checkSelfPermission(Context context, String permission) { return context.checkSelfPermission(permission); }
         static void requestPermissions(Activity activity, String[] permissions, int code) { activity.requestPermissions(permissions, code); }
+        static void setAndAllowWhileIdle(AlarmManager alarms, long triggerAtMillis, PendingIntent intent) {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, intent);
+        }
+        static boolean isIgnoringBatteryOptimizations(Context context) {
+            android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isIgnoringBatteryOptimizations(context.getPackageName());
+        }
+    }
+    @TargetApi(33)
+    private static class Api33 {
+        static void registerExported(Context context, BroadcastReceiver receiver, IntentFilter filter) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+        }
     }
     @TargetApi(26)
     private static class Api26 {

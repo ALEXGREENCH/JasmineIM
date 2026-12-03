@@ -50,7 +50,11 @@ public class ISDialog {
                 wnd.setBackgroundDrawable(new ColorDrawable(0));
                 wnd.setContentView(lay);
                 wnd.setAttributes(lp);
-                dialog.show();
+                try {
+                    dialog.show();
+                } catch (RuntimeException e) {
+                    // Android 8+ refuses system-alert windows (BadTokenException): no popup then
+                }
             }
         });
     }

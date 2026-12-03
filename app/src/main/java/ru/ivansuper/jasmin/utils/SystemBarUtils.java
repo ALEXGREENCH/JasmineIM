@@ -15,6 +15,9 @@ import android.view.WindowManager;
  */
 public class SystemBarUtils {
     public static void setupTransparentBars(Activity activity) {
+        if (Build.VERSION.SDK_INT >= 35) {
+            return; // Android 15+: always edge-to-edge, EdgeToEdge pads every activity
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             Window window = activity.getWindow();
             window.addFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
