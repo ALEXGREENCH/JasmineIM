@@ -487,9 +487,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
 
     @Override
     public void onDestroy() {
-        if (receiver != null) {
-            unregisterReceiver(receiver);
-        }
+        releaseReceiver();
         stopForegroundCompat(65331);
         super.onDestroy();
     }
@@ -500,7 +498,7 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         for (int i = 0; i < p.size(); i++) {
             p.get(i).disconnect();
         }
-        unregisterReceiver(this.receiver);
+        releaseReceiver();
         if (this.wifiLock != null && this.wifiLock.isHeld()) {
             this.wifiLock.release();
         }
@@ -512,6 +510,23 @@ public class jasminSvc extends Service implements SharedPreferences.OnSharedPref
         }
         this.notificationManager.cancelAll();
         EventTranslator.sendAppState(false);
+    }
+
+    /**
+     * Unregisters the broadcast receiver once. Exit calls performDestroying() and then stops the
+     * service, so onDestroy() came second and unregistered it again; Android threw "Receiver not
+     * registered", the crash handler left ForceClosed.marker, and the next start showed the
+     * crash message.
+     */
+    private synchronized void releaseReceiver() {
+        if (this.receiver != null) {
+            try {
+                unregisterReceiver(this.receiver);
+            } catch (IllegalArgumentException ignored) {
+                // not registered
+            }
+            this.receiver = null;
+        }
     }
 
     /** @noinspection unused*/
