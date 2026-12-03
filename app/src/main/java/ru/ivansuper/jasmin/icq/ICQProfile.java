@@ -232,7 +232,20 @@ public class ICQProfile extends IMProfile {
     }
 
     private void putInfoOperation(String uin, int type, int id) {
-        this.info_requests.add(new InfoOperation(uin, type, id));
+        InfoOperation op = new InfoOperation(uin, type, id);
+        // createContactInfoRequest put this.sequence into the meta request just before this call
+        op.metaSeq = this.sequence & 0xFFFF;
+        this.info_requests.add(op);
+    }
+
+    private InfoOperation getInfoOperationBySeq(int metaSeq) {
+        for (int i = this.info_requests.size() - 1; i >= 0; i--) {
+            InfoOperation operation = this.info_requests.get(i);
+            if (operation.metaSeq == metaSeq) {
+                return operation;
+            }
+        }
+        return null;
     }
 
     private void initSocket() {
@@ -1524,12 +1537,53 @@ public class ICQProfile extends IMProfile {
         this.svc.put_log(this.nickname + ": " + utilities.match(resources.getString("s_icq_you_were_added"), new String[]{sUIN}));
     }
 
+    /**
+     * One string of an ICQ meta reply: a little-endian length, then the text with a closing zero byte.
+     * The old servers write an empty string as length 1 + the zero; Jimm.Online writes length 0 and
+     * nothing else, which used to put every field after it out of step. Mandarin and Jimm send UTF-8,
+     * the old servers Windows-1251. Null for an empty string.
+     */
+    private static String readMetaString(ByteBuffer data) {
+        int len = data.readWordLE();
+        if (len <= 0 || len > data.getBytesCountAvailableToRead()) {
+            return null;
+        }
+        byte[] raw = data.readBytes(len);
+        int end = len;
+        while (end > 0 && raw[end - 1] == 0) {
+            end--;
+        }
+        if (end == 0) {
+            return null;
+        }
+        try {
+            return java.nio.charset.Charset.forName("UTF-8").newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(raw, 0, end)).toString();
+        } catch (Exception e) {
+            try {
+                return new String(raw, 0, end, "windows-1251");
+            } catch (Exception e2) {
+                return new String(raw, 0, end);
+            }
+        }
+    }
+
     private void handleServerContactInfo(ByteBuffer data, int flags, int id) {
-        if (flags == 32768) {
+        // bit 15 = extra data first; a multi-part reply also has bit 0 ("more follow") set, so not ==
+        if ((flags & 0x8000) != 0) {
             int extraLen = data.readWord();
             data.skip(extraLen);
         }
         InfoOperation operation = getInfoOperation(id);
+        if (operation == null && data.getBytesCountAvailableToRead() >= 14) {
+            // Jimm.Online does not echo the SNAC request id; the meta sequence (TLV 1: length, uin,
+            // type 0x07DA, sequence) comes back on every server
+            int p = data.readPos + 12;
+            int metaSeq = (data.bytes[p] & 0xFF) | ((data.bytes[p + 1] & 0xFF) << 8);
+            operation = getInfoOperationBySeq(metaSeq);
+        }
         if (operation != null) {
             ICQContact contact = this.contactlist.getContactByUIN(operation.uin);
             if (contact == null) {
@@ -1546,27 +1600,14 @@ public class ICQProfile extends IMProfile {
                     String surname = null;
                     String email = null;
                     String city = null;
-                    String nick = data.readString1251(data.readWordLE() - 1);
-                    data.skip(1);
-                    int length = data.readWordLE();
-                    if (length > 1) {
-                        name = data.readString1251(length - 1);
+                    String nick = readMetaString(data);
+                    if (nick == null) {
+                        nick = "";
                     }
-                    data.skip(1);
-                    int length2 = data.readWordLE();
-                    if (length2 > 1) {
-                        surname = data.readString1251(length2 - 1);
-                    }
-                    data.skip(1);
-                    int length3 = data.readWordLE();
-                    if (length3 > 1) {
-                        email = data.readString1251(length3 - 1);
-                    }
-                    data.skip(1);
-                    int length4 = data.readWordLE();
-                    if (length4 > 1) {
-                        city = data.readString1251(length4 - 1);
-                    }
+                    name = readMetaString(data);
+                    surname = readMetaString(data);
+                    email = readMetaString(data);
+                    city = readMetaString(data);
                     //noinspection ConstantValue
                     if (nick != null) {
                         contact.inf.nickname = nick;
@@ -1582,6 +1623,7 @@ public class ICQProfile extends IMProfile {
                         }
                         if (operation.type == 5 || operation.type == 1) {
                             // shown as "Nickname UIN" (ICQContact.getDisplayName)
+                            Log.i("ICQProfile", this.ID + " nickname of " + contact.ID + ": " + nick);
                             remakeContactList();
                             this.svc.handleChatNeedRefreshContact();
                         }
@@ -1642,12 +1684,7 @@ public class ICQProfile extends IMProfile {
                 if (res2 == 10) {
                     int age = data.readWordLE();
                     int sex = data.readByte();
-                    String homepage = null;
-                    int length5 = data.readWordLE();
-                    if (length5 > 1) {
-                        homepage = data.readString1251(length5 - 1);
-                    }
-                    data.skip(1);
+                    String homepage = readMetaString(data);
                     int birthyear = data.readWordLE();
                     int birthmonth = data.readByte();
                     int birthday = data.readByte();
@@ -1682,10 +1719,9 @@ public class ICQProfile extends IMProfile {
             } else if (type == 230) {
                 int res3 = data.readByte();
                 if (res3 == 10) {
-                    int len = data.readWordLE();
-                    String about = null;
-                    if (len > 1) {
-                        about = data.readString1251(len).trim();
+                    String about = readMetaString(data);
+                    if (about != null) {
+                        about = about.trim();
                     }
                     if (about != null) {
                         contact.inf.about = about;
@@ -2697,9 +2733,11 @@ public class ICQProfile extends IMProfile {
     public final void doRequestNickname(String uin) {
         //noinspection ShiftOutOfRange
         int id = (((int) System.currentTimeMillis()) << 32) & 16777215;
-        this.BUFFER = ICQProtocol.createContactInfoRequest(this.sequence, this.ID, uin, id);
+        // runs on the nickname thread: a buffer of its own, not the shared this.BUFFER the
+        // connection thread fills at the same time
+        ByteBuffer request = ICQProtocol.createContactInfoRequest(this.sequence, this.ID, uin, id);
         putInfoOperation(uin, 5, id);
-        userSend();
+        userSend(request);
     }
 
     /** The nicknames of contacts the server list has by UIN only, a few at a time so the server's rate limit is kept. */
